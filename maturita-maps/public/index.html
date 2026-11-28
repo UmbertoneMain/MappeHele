@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Maturità Maps</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<aside id="input">
+  <h1>Maturità Maps</h1>
+  <label id="drop" for="files">Trascina qui PDF, foto o DOCX<br><small>oppure clicca per scegliere (più file)</small></label>
+  <input id="files" type="file" multiple accept=".pdf,.docx,.txt,.md,image/*" hidden>
+  <ul id="fileList"></ul>
+  <label>Testo incollato<textarea id="text" rows="6" placeholder="Incolla appunti o testo…"></textarea></label>
+  <label>Materia / argomento<input id="subject" placeholder="es. Storia – Prima guerra mondiale"></label>
+  <label>Mappe
+    <select id="mode"><option value="auto">Automatico</option><option value="single">Una sola</option><option value="separate">Separate per argomento</option></select>
+  </label>
+  <button id="generate" class="primary">Genera mappa</button>
+  <p id="status" role="status"></p>
+</aside>
+<main>
+  <nav id="tabs"></nav>
+  <div id="toolbar">
+    <button data-act="rename">Rinomina</button>
+    <button data-act="child">+ Figlio</button>
+    <button data-act="sibling">+ Fratello</button>
+    <button data-act="delete">Elimina</button>
+    <span class="sep"></span>
+    <button data-act="png">PNG</button>
+    <button data-act="jpg">JPG</button>
+    <button data-act="md">Markdown XMind</button>
+  </div>
+  <div id="canvas"><p class="empty">Carica il materiale e genera la mappa.</p></div>
+</main>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
