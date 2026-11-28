@@ -28,6 +28,10 @@ export async function generateMaps({ files, text, mode, subject }) {
   const modeTxt = { single: 'Genera UNA sola mappa.', separate: 'Genera mappe SEPARATE per ogni argomento distinto.', auto: 'Decidi tu: unisci temi collegati, separa quelli scollegati.' }[mode] || '';
   parts.push({ text: `${subject ? `Materia/argomento: ${subject}. ` : ''}${modeTxt} Genera il JSON.` });
 
+  const generationConfig = { responseMimeType: 'application/json', maxOutputTokens: 16000 };
+  // Opzionale: imposta THINKING_LEVEL (low, medium, high) su Render per un modello più veloce
+  if (process.env.THINKING_LEVEL) generationConfig.thinkingConfig = { thinkingLevel: process.env.THINKING_LEVEL };
+
   const model = process.env.MODEL || 'gemini-2.5-flash';
   const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
     method: 'POST',
@@ -35,7 +39,7 @@ export async function generateMaps({ files, text, mode, subject }) {
     body: JSON.stringify({
       systemInstruction: { parts: [{ text: SYSTEM }] },
       contents: [{ role: 'user', parts }],
-      generationConfig: { responseMimeType: 'application/json', maxOutputTokens: 16000 }
+      generationConfig
     })
   });
   const data = await res.json().catch(() => ({}));
