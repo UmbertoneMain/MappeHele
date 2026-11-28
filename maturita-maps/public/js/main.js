@@ -29,13 +29,17 @@ const status = (msg, err) => { $('#status').textContent = msg; $('#status').clas
 $('#generate').onclick = async () => {
   const text = $('#text').value;
   if (!state.files.length && !text.trim()) return status('Aggiungi file o testo.', true);
-  $('#generate').disabled = true; status('Elaborazione in corso…');
+  $('#generate').disabled = true;
+  const t0 = Date.now();
+  status('Elaborazione in corso… 0 s');
+  const timer = setInterval(() => status(`Elaborazione in corso… ${Math.round((Date.now() - t0) / 1000)} s`), 1000);
   try {
     const maps = await generate({ files: state.files, text, subject: $('#subject').value, mode: $('#mode').value });
+    clearInterval(timer);
     state.maps = maps.map(M.fromAI); state.cur = 0; state.sel = null;
-    status(maps.length === 1 ? 'Generata 1 mappa.' : `Generate ${maps.length} mappe.`);
+    status((maps.length === 1 ? 'Generata 1 mappa' : `Generate ${maps.length} mappe`) + ` in ${Math.round((Date.now() - t0) / 1000)} s.`);
     draw();
-  } catch (e) { status(e.message, true); }
+  } catch (e) { clearInterval(timer); status(e.message, true); }
   $('#generate').disabled = false;
 };
 
