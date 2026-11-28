@@ -6,6 +6,7 @@ REGOLE:
 - Ogni nodo contiene solo parole chiave: da 1 a 5 parole, niente frasi discorsive, niente verbi inutili o articoli superflui.
 - Per ogni concetto importante aggiungi sotto-nodi del tipo: Definizione, Cause, Conseguenze, Date, Protagonisti, Esempi (solo se presenti nel materiale).
 - Non inventare informazioni che non sono nel materiale. Se il materiale è breve, usa comunque tutto ciò che contiene fino al massimo dettaglio.
+- Nei testi dei nodi non usare mai virgolette doppie, a capo o barre rovesciate: scrivi solo testo semplice.
 - Emoji pertinente all'inizio di ogni ramo principale (campo "emoji") e, dove utile, nei concetti chiave (dentro "text").
 - Unisci i temi collegati in rami distinti di una stessa mappa; crea mappe separate solo se gli argomenti sono del tutto scollegati (o se richiesto).
 - Analizza TUTTO il materiale insieme (tutte le pagine/file).
