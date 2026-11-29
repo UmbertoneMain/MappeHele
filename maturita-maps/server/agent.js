@@ -1,5 +1,5 @@
 import mammoth from 'mammoth';
-import { SYSTEM } from './prompt.js';
+import { SYSTEM, VERIFY } from './prompt.js';
 
 const IMG = ['image/jpeg', 'image/png', 'image/webp'];
 
@@ -19,17 +19,83 @@ export async function filesToBlocks(files = [], text = '') {
   return blocks;
 }
 
+// Legge l'elenco rientrato e lo trasforma in mappe
+function parseOutline(raw) {
+  const maps = [];
+  let map = null, stack = [];
+  for (const line of raw.replace(/\*\*/g, '').replace(/```\w*/g, '').split('\n')) {
+    const l = line.replace(/\t/g, '  ').replace(/\s+$/, '');
+    if (!l.trim()) continue;
+    let m;
+    if ((m = l.match(/^#\s+(.+)/))) {
+      map = { title: m[1].trim(), branches: [] };
+      maps.push(map); stack = [];
+    } else if (map && (m = l.match(/^##\s+(.+)/))) {
+      const b = { text: m[1].trim(), children: [] };
+      map.branches.push(b);
+      stack = [{ children: b.children, depth: -1 }];
+    } else if (map && stack.length && (m = l.match(/^(\s*)[-*•]\s+(.+)/))) {
+      const d = Math.floor(m[1].length / 2);
+      const node = { text: m[2].trim(), children: [] };
+      while (stack.length > 1 && stack[stack.length - 1].depth >= d) stack.pop();
+      stack[stack.length - 1].children.push(node);
+      stack.push({ children: node.children, depth: d });
+    }
+  }
+  return maps.filter(x => x.branches.length);
+}
+
+function toOutline(maps) {
+  const out = [];
+  const walk = (nodes, d) => nodes.forEach(n => { out.push(`${'  '.repeat(d)}- ${n.text}`); walk(n.children, d + 1); });
+  maps.forEach(m => { out.push(`# ${m.title}`); m.branches.forEach(b => { out.push(`## ${b.text}`); walk(b.children, 0); }); });
+  return out.join('\n');
+}
+
+const norm = t => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+function mergeInto(list, extra) {
+  for (const n of extra) {
+    const ex = list.find(x => norm(x.text) === norm(n.text));
+    if (ex) mergeInto(ex.children, n.children); else list.push(n);
+  }
+}
+
+function splitText(text, size) {
+  const units = [];
+  for (const line of text.split(/\n+/)) {
+    if (line.length <= size) units.push(line);
+    else units.push(...line.split(/(?<=[.!?])\s+/));
+  }
+  const chunks = [];
+  let cur = '';
+  for (const u of units) {
+    if (cur && cur.length + u.length + 1 > size) { chunks.push(cur); cur = ''; }
+    cur += (cur ? '\n' : '') + u;
+  }
+  if (cur) chunks.push(cur);
+  return chunks;
+}
+
+async function pool(tasks, n) {
+  const res = new Array(tasks.length);
+  let i = 0;
+  await Promise.all(Array.from({ length: Math.min(n, tasks.length) }, async () => {
+    while (i < tasks.length) { const k = i++; res[k] = await tasks[k](); }
+  }));
+  return res;
+}
+
 const fatal = msg => Object.assign(new Error(msg), { fatal: true });
 
-async function callOnce(parts) {
-  const generationConfig = { responseMimeType: 'application/json', maxOutputTokens: 16000 };
+async function ask(parts, system) {
+  const generationConfig = { maxOutputTokens: 32000 };
   if (process.env.THINKING_LEVEL) generationConfig.thinkingConfig = { thinkingLevel: process.env.THINKING_LEVEL };
   const model = process.env.MODEL || 'gemini-2.5-flash';
   const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY },
     body: JSON.stringify({
-      systemInstruction: { parts: [{ text: SYSTEM }] },
+      systemInstruction: { parts: [{ text: system }] },
       contents: [{ role: 'user', parts }],
       generationConfig
     })
@@ -37,30 +103,67 @@ async function callOnce(parts) {
   const data = await res.json().catch(() => ({}));
   if (res.status === 429) throw fatal('Limite gratuito raggiunto: attendi un minuto (o fino a domani) e riprova.');
   if (!res.ok) throw fatal(data?.error?.message || `Errore API ${res.status}`);
-  const raw = (data.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('');
-  const st = raw.indexOf('{'), en = raw.lastIndexOf('}');
-  if (st < 0 || en < 0) throw new Error('Risposta IA non valida.');
-  const json = JSON.parse(raw.slice(st, en + 1));
-  if (!Array.isArray(json.maps) || !json.maps.length) throw new Error('Nessuna mappa generata.');
-  return json.maps;
+  return (data.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('');
+}
+
+async function firstPass(parts) {
+  const maps = parseOutline(await ask(parts, SYSTEM));
+  if (!maps.length) throw new Error('Nessuna mappa leggibile nella risposta.');
+  return maps;
+}
+
+async function verifyPass(parts, maps) {
+  try {
+    const raw = await ask([...parts, { text: VERIFY + toOutline(maps) }], SYSTEM);
+    for (const em of parseOutline(raw)) {
+      const target = maps.find(m => norm(m.title) === norm(em.title)) || maps[0];
+      mergeInto(target.branches, em.branches);
+    }
+  } catch (e) {
+    if (e.fatal) throw e;
+    console.error('Verifica saltata:', e.message);
+  }
+  return maps;
+}
+
+async function processParts(parts) {
+  let maps;
+  for (let i = 0; i < 2; i++) {
+    try { maps = await firstPass(parts); break; }
+    catch (e) { if (e.fatal) throw e; console.error(`Tentativo ${i + 1} fallito:`, e.message); }
+  }
+  if (!maps) throw new Error("L'IA non ha prodotto una mappa leggibile. Riprova, oppure carica meno materiale per volta.");
+  if ((process.env.VERIFY || '').toLowerCase() !== 'off') maps = await verifyPass(parts, maps);
+  return maps;
 }
 
 export async function generateMaps({ files, text, mode, subject }) {
   if (!process.env.GEMINI_API_KEY) throw new Error('GEMINI_API_KEY mancante in .env');
-  const parts = await filesToBlocks(files, text);
-  if (!parts.length) throw new Error('Nessun materiale fornito.');
+  const hasFiles = files && files.length;
   const size = (files || []).reduce((n, f) => n + f.size, 0);
   if (size > 18 * 1024 * 1024) throw new Error('File troppo pesanti (max ~18 MB in totale). Dividi in più invii.');
+  const subj = (subject || '').trim();
   const modeTxt = { single: 'Genera UNA sola mappa.', separate: 'Genera mappe SEPARATE per ogni argomento distinto.', auto: 'Decidi tu: unisci temi collegati, separa quelli scollegati.' }[mode] || '';
-  parts.push({ text: `${subject ? `Materia/argomento: ${subject}. ` : ''}${modeTxt} Genera il JSON.` });
+  const CH = parseInt(process.env.CHUNK_SIZE) || 6000;
 
-  for (let i = 0; i < 3; i++) {
-    try {
-      return await callOnce(parts);
-    } catch (e) {
-      if (e.fatal) throw e;
-      console.error(`Tentativo ${i + 1} fallito:`, e.message);
-    }
+  // Testo lungo senza file: lo divido in blocchi
+  if (!hasFiles && (text || '').length > CH * 1.3) {
+    const chunks = splitText(text, CH);
+    const merge = mode !== 'separate';
+    const title = subj || 'MAPPA';
+    const tasks = chunks.map((c, i) => () => processParts([
+      { text: `[Frammento ${i + 1} di ${chunks.length} di un testo più lungo]\n${c}` },
+      { text: `${subj ? `Materia/argomento: ${subj}. ` : ''}Questo è il frammento ${i + 1} di ${chunks.length}. Copri TUTTO il frammento, senza saltare nulla. ${merge ? `Genera UNA sola mappa con titolo: "${title}".` : modeTxt} Rispondi nel formato indicato.` }
+    ]));
+    const results = await pool(tasks, 3);
+    if (!merge) return results.flat();
+    const main = { title: subj || results[0][0].title, branches: [] };
+    results.forEach(maps => maps.forEach(m => mergeInto(main.branches, m.branches)));
+    return [main];
   }
-  throw new Error("L'IA ha prodotto una risposta non valida per 3 volte. Riprova, oppure carica meno materiale per volta.");
+
+  const parts = await filesToBlocks(files, text);
+  if (!parts.length) throw new Error('Nessun materiale fornito.');
+  parts.push({ text: `${subj ? `Materia/argomento: ${subj}. ` : ''}${modeTxt} Copri TUTTO il materiale, senza saltare nulla. Rispondi nel formato indicato.` });
+  return processParts(parts);
 }
