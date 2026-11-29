@@ -88,39 +88,55 @@ async function pool(tasks, n) {
 const fatal = msg => Object.assign(new Error(msg), { fatal: true });
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const BUSY = [500, 502, 503, 504];
+const TIMEOUT = (parseInt(process.env.REQUEST_TIMEOUT) || 120) * 1000;
 
 async function callModel(model, parts, system) {
-  const generationConfig = { maxOutputTokens: 32000 };
+  const generationConfig = { maxOutputTokens: 20000 };
   if (process.env.THINKING_LEVEL) generationConfig.thinkingConfig = { thinkingLevel: process.env.THINKING_LEVEL };
-  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY },
-    body: JSON.stringify({
-      systemInstruction: { parts: [{ text: system }] },
-      contents: [{ role: 'user', parts }],
-      generationConfig
-    })
-  });
-  const data = await res.json().catch(() => ({}));
-  if (res.status === 429) throw fatal('Limite gratuito raggiunto: attendi un minuto (o fino a domani) e riprova.');
-  if (BUSY.includes(res.status)) return { busy: true };
+  let res, data;
+  try {
+    res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: system }] },
+        contents: [{ role: 'user', parts }],
+        generationConfig
+      }),
+      signal: AbortSignal.timeout(TIMEOUT)
+    });
+    data = await res.json().catch(() => ({}));
+  } catch (e) {
+    return { busy: true, why: e.name === 'TimeoutError' ? 'nessuna risposta in tempo' : 'errore di rete' };
+  }
+  if (res.status === 429) {
+    const info = JSON.stringify(data.error || {});
+    return /PerDay/i.test(info) ? { daily: true } : { limited: true };
+  }
+  if (BUSY.includes(res.status)) return { busy: true, why: `errore ${res.status}` };
   if (!res.ok) throw fatal(data?.error?.message || `Errore API ${res.status}`);
   return { text: (data.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('') };
 }
 
-// Riprova se Google è sovraccarico; poi prova il modello di riserva (MODEL_FALLBACK)
+// Gestisce sovraccarico, timeout e limiti; poi prova il modello di riserva (MODEL_FALLBACK)
 async function ask(parts, system) {
   const models = [process.env.MODEL || 'gemini-2.5-flash'];
   if (process.env.MODEL_FALLBACK) models.push(process.env.MODEL_FALLBACK);
+  let limited = false;
   for (const model of models) {
-    for (let a = 0; a < 3; a++) {
+    for (let a = 0; a < 2; a++) {
       const r = await callModel(model, parts, system);
-      if (!r.busy) return r.text;
-      console.error(`Modello ${model} occupato (tentativo ${a + 1})`);
-      await sleep(3000 * (a + 1));
+      if (r.text !== undefined) return r.text;
+      if (r.daily) { limited = true; console.error(`Limite giornaliero su ${model}`); break; }
+      if (r.limited) { limited = true; console.error(`Limite al minuto su ${model}, attendo`); await sleep(25000 * (a + 1)); continue; }
+      limited = false;
+      console.error(`Modello ${model}: ${r.why} (tentativo ${a + 1})`);
+      await sleep(3000);
     }
   }
-  throw fatal('Google è sovraccarico in questo momento. Riprova tra qualche minuto.');
+  throw fatal(limited
+    ? 'Limite gratuito raggiunto: attendi un minuto (o fino a domani) e riprova.'
+    : 'Google è sovraccarico o non risponde. Riprova tra qualche minuto.');
 }
 
 async function firstPass(parts) {
@@ -129,6 +145,7 @@ async function firstPass(parts) {
   return maps;
 }
 
+// Il controllo è facoltativo: se fallisce, si consegna la mappa già fatta
 async function verifyPass(parts, maps) {
   try {
     const raw = await ask([...parts, { text: VERIFY + toOutline(maps) }], SYSTEM);
@@ -137,7 +154,6 @@ async function verifyPass(parts, maps) {
       mergeInto(target.branches, em.branches);
     }
   } catch (e) {
-    if (e.fatal && /Limite/.test(e.message)) throw e;
     console.error('Verifica saltata:', e.message);
   }
   return maps;
