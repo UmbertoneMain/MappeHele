@@ -3,6 +3,12 @@ import { SYSTEM, VERIFY } from './prompt.js';
 
 const IMG = ['image/jpeg', 'image/png', 'image/webp'];
 
+const GROUP = `Raggruppi i rami principali di una mappa concettuale in macro-temi.
+Ricevi un elenco numerato di rami. Rispondi SOLO in questo formato, senza altro testo:
+TITOLO | titolo breve della mappa
+emoji Nome macro-tema | numeri dei rami separati da virgole
+Regole: crea da 6 a 12 macro-temi; unisci i rami che trattano lo stesso argomento anche se hanno nomi diversi; ogni numero compare UNA sola volta; nomi dei macro-temi brevi (2-4 parole), in ordine logico o cronologico.`;
+
 export async function filesToBlocks(files = [], text = '') {
   const blocks = [];
   for (const f of files) {
@@ -170,6 +176,32 @@ async function processParts(parts) {
   return maps;
 }
 
+// Raggruppa i rami simili sotto macro-temi, senza perdere nessun contenuto
+async function consolidate(main, subj) {
+  const br = main.branches;
+  if (br.length < 10 || (process.env.CONSOLIDATE || '').toLowerCase() === 'off') return main;
+  try {
+    const list = br.map((b, i) => `${i + 1}. ${b.text}`).join('\n');
+    const raw = await ask([{ text: list }], GROUP);
+    const used = new Set(), groups = [];
+    let title = '';
+    for (const line of raw.replace(/\*\*/g, '').split('\n')) {
+      const [name, nums] = line.split('|').map(s => (s || '').trim());
+      if (!name || !nums) continue;
+      if (/^TITOLO$/i.test(name)) { title = nums; continue; }
+      const kids = (nums.match(/\d+/g) || []).map(n => parseInt(n) - 1).filter(i => br[i] && !used.has(i));
+      kids.forEach(i => used.add(i));
+      if (kids.length) groups.push({ text: name.replace(/^[-#\s]+/, ''), children: kids.map(i => br[i]) });
+    }
+    if (!groups.length) return main;
+    br.forEach((b, i) => { if (!used.has(i)) groups.push(b); });
+    return { title: subj || title || main.title, branches: groups };
+  } catch (e) {
+    console.error('Raggruppamento saltato:', e.message);
+    return main;
+  }
+}
+
 export async function generateMaps({ files, text, mode, subject }) {
   if (!process.env.GEMINI_API_KEY) throw new Error('GEMINI_API_KEY mancante in .env');
   const hasFiles = files && files.length;
@@ -192,7 +224,7 @@ export async function generateMaps({ files, text, mode, subject }) {
     if (!merge) return results.flat();
     const main = { title: subj || results[0][0].title, branches: [] };
     results.forEach(maps => maps.forEach(m => mergeInto(main.branches, m.branches)));
-    return [main];
+    return [await consolidate(main, subj)];
   }
 
   const parts = await filesToBlocks(files, text);
