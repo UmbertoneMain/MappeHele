@@ -86,11 +86,12 @@ async function pool(tasks, n) {
 }
 
 const fatal = msg => Object.assign(new Error(msg), { fatal: true });
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const BUSY = [500, 502, 503, 504];
 
-async function ask(parts, system) {
+async function callModel(model, parts, system) {
   const generationConfig = { maxOutputTokens: 32000 };
   if (process.env.THINKING_LEVEL) generationConfig.thinkingConfig = { thinkingLevel: process.env.THINKING_LEVEL };
-  const model = process.env.MODEL || 'gemini-2.5-flash';
   const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY },
@@ -102,8 +103,24 @@ async function ask(parts, system) {
   });
   const data = await res.json().catch(() => ({}));
   if (res.status === 429) throw fatal('Limite gratuito raggiunto: attendi un minuto (o fino a domani) e riprova.');
+  if (BUSY.includes(res.status)) return { busy: true };
   if (!res.ok) throw fatal(data?.error?.message || `Errore API ${res.status}`);
-  return (data.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('');
+  return { text: (data.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('') };
+}
+
+// Riprova se Google è sovraccarico; poi prova il modello di riserva (MODEL_FALLBACK)
+async function ask(parts, system) {
+  const models = [process.env.MODEL || 'gemini-2.5-flash'];
+  if (process.env.MODEL_FALLBACK) models.push(process.env.MODEL_FALLBACK);
+  for (const model of models) {
+    for (let a = 0; a < 3; a++) {
+      const r = await callModel(model, parts, system);
+      if (!r.busy) return r.text;
+      console.error(`Modello ${model} occupato (tentativo ${a + 1})`);
+      await sleep(3000 * (a + 1));
+    }
+  }
+  throw fatal('Google è sovraccarico in questo momento. Riprova tra qualche minuto.');
 }
 
 async function firstPass(parts) {
@@ -120,7 +137,7 @@ async function verifyPass(parts, maps) {
       mergeInto(target.branches, em.branches);
     }
   } catch (e) {
-    if (e.fatal) throw e;
+    if (e.fatal && /Limite/.test(e.message)) throw e;
     console.error('Verifica saltata:', e.message);
   }
   return maps;
@@ -155,7 +172,7 @@ export async function generateMaps({ files, text, mode, subject }) {
       { text: `[Frammento ${i + 1} di ${chunks.length} di un testo più lungo]\n${c}` },
       { text: `${subj ? `Materia/argomento: ${subj}. ` : ''}Questo è il frammento ${i + 1} di ${chunks.length}. Copri TUTTO il frammento, senza saltare nulla. ${merge ? `Genera UNA sola mappa con titolo: "${title}".` : modeTxt} Rispondi nel formato indicato.` }
     ]));
-    const results = await pool(tasks, 3);
+    const results = await pool(tasks, parseInt(process.env.PARALLEL) || 2);
     if (!merge) return results.flat();
     const main = { title: subj || results[0][0].title, branches: [] };
     results.forEach(maps => maps.forEach(m => mergeInto(main.branches, m.branches)));
